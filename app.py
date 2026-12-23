@@ -325,3 +325,25 @@ def mark_notification_read(
     db.commit()
 
     return {"ok": True}
+
+
+@app.get("/users/{user_id}")
+def public_profile(
+    user_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    other = db.get(User, user_id)
+    blocked = db.query(Block).filter(or_(
+        (Block.blocker_id == user.id) & (Block.blocked_id == user_id),
+        (Block.blocker_id == user_id) & (Block.blocked_id == user.id)
+    )).first()
+
+    if not other or not other.is_active or blocked:
+        raise HTTPException(404, "User not found")
+
+    data = profile_json(other)
+    data.pop("phone")
+    data.pop("last_seen")
+    return data
+    
