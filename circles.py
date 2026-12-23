@@ -37,6 +37,21 @@ def list_circles(db: Session = Depends(get_db), user: User = Depends(get_current
         if c: out.append({"id": c.id, "name": c.name, "description": c.description, "role": m.role})
     return out
 
+@router.get("/{circle_id}/members")
+def list_members(circle_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    require_member(db, circle_id, user.id)
+    rows = db.query(CircleMember, User).join(User, User.id == CircleMember.user_id).filter(
+        CircleMember.circle_id == circle_id).all()
+    return [{"id": u.id, "name": u.name, "profile_picture_key": u.profile_picture_key,
+             "role": m.role} for m, u in rows]
+
+@router.post("/{circle_id}/leave")
+def leave_circle(circle_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    member = require_member(db, circle_id, user.id)
+    if member.role == "owner": raise HTTPException(400, "The creator can delete the circle instead")
+    db.delete(member); db.commit()
+    return {"ok": True}
+
 @router.post("/{circle_id}/members")
 def add_member(circle_id: int, data: CircleMemberAdd, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     require_admin(db, circle_id, user.id)
@@ -74,3 +89,4 @@ def delete_circle(circle_id: int, db: Session = Depends(get_db), user: User = De
     if circle.owner_id != user.id: raise HTTPException(403, "Only the owner can delete this circle")
     db.delete(circle); db.commit()
     return {"ok": True}
+    
