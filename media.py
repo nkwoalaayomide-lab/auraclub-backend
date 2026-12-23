@@ -5,7 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from auth import get_current_user
 from config import settings
-from models import User
+from models import User, Block, Message, CircleMember
+from database import get_db
+from sqlalchemy import or_, and_
+from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/media", tags=["Media"])
 
@@ -34,14 +37,30 @@ def presign_upload(data: UploadRequest, user: User = Depends(get_current_user)):
     }, ExpiresIn=900)
     return {"key": key, "upload_url": url, "expires_in": 900}
 
+def can_view(db, key, user_id):
+    # Profile pictures and videos: visible unless either side blocked the other
+    owner = db.query(User).filter(User.is_active == True, or_(
+        User.profile_picture_key == key, User.background_video_key == key)).first()
+    if owner:
+        return not db.query(Block).filter(or_(
+            and_(Block.blocker_id == user_id, Block.blocked_id == owner.id),
+            and_(Block.blocker_id == owner.id, Block.blocked_id == user_id))).first()
+    # Attachments: only the people in that chat or circle
+    circles = db.query(CircleMember.circle_id).filter_by(user_id=user_id)
+    return db.query(Message).filter(Message.media_key == key, or_(
+        Message.recipient_id == user_id, Message.circle_id.in_(circles))).first() is not None
+
 class DownloadRequest(BaseModel):
     key: str
 
 @router.post("/presign-download")
-def presign_download(data: DownloadRequest, user: User = Depends(get_current_user)):
-    if not data.key.startswith(f"users/{user.id}/") and not data.key.startswith("circles/"):
+def presign_download(data: DownloadRequest, user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    if not data.key.startswith(f"users/{user.id}/") and not data.key.startswith("circles/") \
+            and not can_view(db, data.key, user.id):
         raise HTTPException(403, "You cannot access this file")
     url = r2_client().generate_presigned_url("get_object", Params={
         "Bucket": settings.r2_bucket_name, "Key": data.key
     }, ExpiresIn=900)
     return {"download_url": url, "expires_in": 900}
+                         
