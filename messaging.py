@@ -23,7 +23,10 @@ def can_dm(db, a, b):
 def message_json(m, db):
     receipts = db.query(MessageReceipt).filter_by(message_id=m.id).all()
     reactions = db.query(Reaction).filter_by(message_id=m.id).all()
-    return {"id": m.id, "conversation_key": m.conversation_key, "sender_id": m.sender_id,
+    sender = db.get(User, m.sender_id)
+    return {"sender_name": sender.name if sender else None,
+        "sender_picture_key": sender.profile_picture_key if sender else None,
+        "id": m.id, "conversation_key": m.conversation_key, "sender_id": m.sender_id,
         "recipient_id": m.recipient_id, "circle_id": m.circle_id, "type": m.message_type,
         "body": None if m.deleted_at else m.body, "media_key": m.media_key,
         "media_name": m.media_name, "media_mime": m.media_mime, "reply_to_id": m.reply_to_id,
@@ -80,6 +83,24 @@ def list_messages(recipient_id: int | None = None, circle_id: int | None = None,
     rows = q.order_by(Message.id.desc()).limit(limit).all()
     return [message_json(m, db) for m in reversed(rows)]
 
+@router.get("/conversations")
+def conversations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = db.query(Message).filter(Message.circle_id.is_(None), or_(
+        Message.sender_id == user.id, Message.recipient_id == user.id)
+    ).order_by(Message.id.desc()).limit(1000).all()
+    out, done = [], set()
+    for m in rows:
+        other_id = m.recipient_id if m.sender_id == user.id else m.sender_id
+        if other_id in done or not can_dm(db, user.id, other_id):
+            continue
+        done.add(other_id)
+        other = db.get(User, other_id)
+        if other and other.is_active:
+            preview = "Message deleted" if m.deleted_at else (m.body or m.media_name or "Attachment")
+            out.append({"id": other.id, "name": other.name, "phone": other.phone,
+                "profile_picture_key": other.profile_picture_key, "preview": preview[:80]})
+    return out
+
 @router.patch("/{message_id}")
 def edit_message(message_id: int, data: EditMessage, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     m = db.get(Message, message_id)
@@ -120,3 +141,4 @@ def read_message(message_id: int, db: Session = Depends(get_db), user: User = De
     if not r: raise HTTPException(404, "Receipt not found")
     now = datetime.now(timezone.utc); r.delivered_at = r.delivered_at or now; r.read_at = now
     db.commit(); return {"ok": True}
+    
